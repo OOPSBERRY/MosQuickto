@@ -132,7 +132,41 @@
     border-radius: 9999px; padding: 4px 12px;
   }
 
+  /* 온라인: 이름 입력, 대기, 선생님 화면 */
+  .btn-text { margin-top: 12px; font-family: var(--font); font-size: 14px; font-weight: 600; color: var(--ink); background: transparent; border: 0; padding: 8px 0; cursor: pointer; text-decoration: underline; }
+  .text-input {
+    margin-top: 16px; width: 100%; height: 44px; padding: 12px 16px;
+    font-family: var(--font); font-size: 16px; color: var(--ink);
+    background: var(--canvas); border: 1px solid var(--hairline); border-radius: 12px; outline: none;
+    user-select: text; -webkit-user-select: text;
+  }
+  .text-input:focus { border-color: var(--ink); }
+  .msg { margin-top: 8px; min-height: 22px; font-size: 14px; color: var(--muted); }
+  .chips { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { font-size: 13px; font-weight: 500; line-height: 1.4; border-radius: 9999px; padding: 4px 12px; background: var(--surface-card); color: var(--ink); }
+  .chip.penguin { background: var(--brand-teal); color: var(--on-primary); }
+  .chip.mosquito { background: var(--brand-pink); color: var(--on-primary); }
+  .chip.me { outline: 2px solid var(--ink); outline-offset: 1px; }
+  #host { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; pointer-events: none; }
+  .hostCard {
+    pointer-events: auto; background: var(--canvas); border-radius: 24px; padding: 32px;
+    display: grid; grid-template-columns: auto 1fr; gap: 40px;
+    width: min(1100px, 100%); max-height: calc(100% - 48px); overflow: auto; user-select: text;
+  }
+  #qr { margin-top: 12px; width: 300px; height: 300px; background: #ffffff; border-radius: 16px; padding: 14px; }
+  #qr svg { width: 100%; height: 100%; display: block; }
+  .codeLabel { margin-top: 20px; font-size: 12px; font-weight: 600; letter-spacing: 1.5px; color: var(--muted); }
+  #roomCode { font-size: 72px; font-weight: 500; line-height: 1; letter-spacing: 6px; }
+  #joinUrl { margin-top: 8px; max-width: 300px; font-size: 13px; color: var(--muted); word-break: break-all; }
+  .hostRight h2 { font-size: 40px; font-weight: 500; line-height: 1.1; letter-spacing: -1px; }
+  .team { margin-top: 24px; }
+  .teamName { font-size: 18px; font-weight: 600; line-height: 1.4; }
+  .team .chip { font-size: 16px; padding: 6px 14px; }
+  #startBtn { min-width: 200px; }
+  #joinBtn { width: 100%; }
+
   @media (max-width: 1024px) {
+    .hostCard { grid-template-columns: 1fr; }
     #hint { max-width: calc(100% - 32px); top: 68px; }
     #status { top: 136px; }
   }
@@ -148,6 +182,7 @@
     #status { max-width: calc(100% - 32px); }
   }
 </style>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
@@ -164,7 +199,22 @@
       <div class="eyebrow">MosQuickto</div>
       <h1>모스큌토</h1>
       <p class="desc">펭귄이 되어 모기를 잡거나,<br>모기가 되어 몰래 펭귄을 물어라!</p>
-      <div class="actions"><button id="enter" class="btn-primary">입장하기</button></div>
+      <div class="actions"><button id="enter" class="btn-primary">혼자 연습하기</button></div>
+      <button id="hostBtn" class="btn-text">선생님: 방 만들기</button>
+    </div>
+    <div id="join" class="hidden">
+      <div class="eyebrow" id="joinCode"></div>
+      <h2>이름을 적어 주세요</h2>
+      <input id="nameInput" class="text-input" maxlength="12" placeholder="이름" autocomplete="off" />
+      <p class="msg" id="joinMsg"></p>
+      <div class="actions"><button id="joinBtn" class="btn-primary">입장하기</button></div>
+    </div>
+    <div id="wait" class="hidden">
+      <div class="eyebrow" id="waitCode"></div>
+      <h2>곧 시작해요</h2>
+      <p class="desc" id="waitMe"></p>
+      <div class="chips" id="waitList"></div>
+      <div class="actions"><button id="changeRole" class="btn-secondary">역할 바꾸기</button></div>
     </div>
     <div id="pick" class="hidden">
       <h2>누가 될래요?</h2>
@@ -173,6 +223,26 @@
         <button data-role="mosquito"><span class="big">모기</span><span class="sub">날아다니며<br>몰래 펭귄을 물어요</span></button>
       </div>
       <div class="actions"><button id="pickBack" class="btn-secondary">뒤로</button></div>
+    </div>
+  </div>
+</section>
+
+<section id="host" class="hidden">
+  <div class="hostCard">
+    <div class="hostLeft">
+      <div class="eyebrow">태블릿 카메라로 찍어서 들어와요</div>
+      <div id="qr"></div>
+      <div class="codeLabel">방 번호</div>
+      <div id="roomCode">····</div>
+      <div id="joinUrl"></div>
+    </div>
+    <div class="hostRight">
+      <h2 id="hostCount">모인 친구 0명</h2>
+      <div class="team"><div class="teamName">펭귄 팀</div><div class="chips" id="teamPeng"></div></div>
+      <div class="team"><div class="teamName">모기 팀</div><div class="chips" id="teamMosq"></div></div>
+      <div class="team"><div class="teamName">고르는 중</div><div class="chips" id="teamNone"></div></div>
+      <p class="msg" id="hostMsg"></p>
+      <div class="actions"><button id="startBtn" class="btn-primary">게임 시작</button></div>
     </div>
   </div>
 </section>
@@ -1382,6 +1452,7 @@ const RULE = {
 const $ = (s) => document.querySelector(s);
 let mode = 'title';            // title | play
 let role = 'penguin';          // 내가 조종하는 캐릭터
+const net = { room: null, isHost: false, me: null, name: '', role: null, state: null };
 let hintTimer = 0;
 const HINTS = {
   penguin: '왼쪽 동그라미로 걸어요 · 달리기를 누르고 있으면 뛰어요 · 모기가 앞에 오면 손뼉!<br>빈 화면을 밀면 둘러볼 수 있어요 (키보드: 방향키, Shift 달리기, 스페이스 손뼉)',
@@ -1389,10 +1460,9 @@ const HINTS = {
 };
 function setMode(m) {
   mode = m;
-  $('#title').classList.toggle('hidden', m !== 'title');
+  $('#title').classList.toggle('hidden', m !== 'title' || net.isHost);
   $('#hud').classList.toggle('hidden', m !== 'play');
-  $('#intro').classList.remove('hidden');
-  $('#pick').classList.add('hidden');
+  showPanel(defaultPanel());
   if (m === 'play') {
     document.querySelector('.pengBtns').classList.toggle('hidden', role !== 'penguin');
     document.querySelector('.mosqBtns').classList.toggle('hidden', role !== 'mosquito');
@@ -1402,12 +1472,9 @@ function setMode(m) {
     hintTimer = setTimeout(() => { $('#hint').style.opacity = 0; }, 8000);
   }
 }
-$('#enter').addEventListener('click', () => {
-  $('#intro').classList.add('hidden');
-  $('#pick').classList.remove('hidden');
-});
+$('#enter').addEventListener('click', () => showPanel('pick'));
 $('#pickBack').addEventListener('click', () => setMode('title'));
-document.querySelectorAll('.roles button').forEach((b) => b.addEventListener('click', () => startAs(b.dataset.role)));
+document.querySelectorAll('.roles button').forEach((b) => b.addEventListener('click', () => (net.room ? chooseRole(b.dataset.role) : startAs(b.dataset.role))));
 $('#back').addEventListener('click', () => setMode('title'));
 
 function startAs(r) {
@@ -1969,9 +2036,154 @@ function updateCamera(dt) {
   camera.lookAt(lookNow);
 }
 
+/* ---------- 온라인: 방 만들기, QR 입장, 대기실 (Firebase) ---------- */
+const FIREBASE = {
+  apiKey: 'AIzaSyDY82ZTAZydjDWLzHYkI_FmLoxCoGW8LbQ',
+  authDomain: 'mosquickto.firebaseapp.com',
+  databaseURL: 'https://mosquickto-default-rtdb.asia-southeast1.firebasedatabase.app',
+  projectId: 'mosquickto',
+  storageBucket: 'mosquickto.firebasestorage.app',
+  messagingSenderId: '880174185687',
+  appId: '1:880174185687:web:78706c56ee33c4d7460492',
+};
+const store = {                                     // 새로고침해도 같은 사람으로 남도록
+  get(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem(k, v); } catch { /* 저장 못 해도 게임은 됨 */ } },
+};
+let fb = null;
+async function connect() {
+  if (fb) return fb;
+  const V = 'https://www.gstatic.com/firebasejs/11.0.2/';
+  const [{ initializeApp }, D] = await Promise.all([import(V + 'firebase-app.js'), import(V + 'firebase-database.js')]);
+  const db = D.getDatabase(initializeApp(FIREBASE));
+  fb = { ...D, db, at: (path) => D.ref(db, path) };
+  return fb;
+}
+
+function showPanel(name) {
+  for (const id of ['intro', 'join', 'pick', 'wait']) $('#' + id).classList.toggle('hidden', id !== name);
+  if (name === 'pick') $('#pickBack').classList.toggle('hidden', !!net.room && !net.role);
+  if (name === 'join') setTimeout(() => $('#nameInput').focus(), 50);
+}
+function defaultPanel() {
+  if (!net.room) return 'intro';
+  if (!net.me) return 'join';
+  return net.role ? 'wait' : 'pick';
+}
+
+const ROLE_NAME = { penguin: '펭귄', mosquito: '모기' };
+function chip(p, me) {
+  const el = document.createElement('span');
+  el.className = 'chip' + (p.role ? ' ' + p.role : '') + (me ? ' me' : '');
+  el.textContent = p.name;
+  return el;
+}
+const byJoin = (players) => Object.entries(players || {}).sort((a, b) => (a[1].joinedAt || 0) - (b[1].joinedAt || 0));
+
+/* 학생: ?room=1234 로 들어옴 */
+async function joinRoom(code) {
+  net.room = code;
+  $('#joinCode').textContent = `${code}번 방`;
+  $('#waitCode').textContent = `${code}번 방`;
+  $('#nameInput').value = store.get('mq-name') || '';
+  showPanel('join');
+  $('#joinMsg').textContent = '연결하는 중…';
+  try {
+    await connect();
+    const snap = await fb.get(fb.at(`rooms/${code}/state`));
+    if (!snap.exists()) { $('#joinMsg').textContent = '방을 찾을 수 없어요. 선생님 화면의 QR을 다시 찍어 주세요.'; return; }
+    $('#joinMsg').textContent = '';
+  } catch (e) {
+    $('#joinMsg').textContent = '인터넷 연결을 확인해 주세요.';
+    return;
+  }
+  fb.onValue(fb.at(`rooms/${code}/state`), (s) => {
+    net.state = s.val();
+    if (net.state === 'play' && net.role && mode !== 'play') startAs(net.role);
+    if (net.state === 'lobby' && mode === 'play') setMode('title');
+  });
+  fb.onValue(fb.at(`rooms/${code}/players`), (s) => {
+    const list = $('#waitList');
+    list.replaceChildren(...byJoin(s.val()).map(([id, p]) => chip(p, id === net.me)));
+    // 연결이 잠깐 끊겼다가 돌아오면 내 자리를 다시 만든다
+    if (net.me && !(s.val() || {})[net.me]) writeMe();
+  });
+}
+function writeMe() {
+  const me = fb.at(`rooms/${net.room}/players/${net.me}`);
+  fb.set(me, { name: net.name, role: net.role || null, joinedAt: fb.serverTimestamp() });
+  fb.onDisconnect(me).remove();
+}
+async function submitName() {
+  const name = $('#nameInput').value.trim();
+  if (!name) { $('#joinMsg').textContent = '이름을 적어 주세요.'; return; }
+  if (!fb) return;
+  net.name = name;
+  net.me = store.get('mq-id') || Math.random().toString(36).slice(2, 10);
+  store.set('mq-id', net.me);
+  store.set('mq-name', name);
+  writeMe();
+  showPanel('pick');
+}
+function chooseRole(r) {
+  net.role = r;
+  fb.update(fb.at(`rooms/${net.room}/players/${net.me}`), { role: r });
+  $('#waitMe').textContent = `나는 ${ROLE_NAME[r]}! 선생님이 시작을 누르면 게임이 시작돼요.`;
+  if (net.state === 'play') startAs(r);
+  else showPanel('wait');
+}
+$('#joinBtn').addEventListener('click', submitName);
+$('#nameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitName(); });
+$('#changeRole').addEventListener('click', () => showPanel('pick'));
+
+/* 선생님: ?host 로 방을 만들고 TV에 QR을 띄움 */
+async function hostRoom() {
+  net.isHost = true;
+  $('#title').classList.add('hidden');
+  $('#host').classList.remove('hidden');
+  $('#hostMsg').textContent = '방을 만드는 중…';
+  try { await connect(); } catch { $('#hostMsg').textContent = '인터넷 연결을 확인해 주세요.'; return; }
+  let code = /^\d{4}$/.test(params.get('host') || '') ? params.get('host') : store.get('mq-host');
+  if (!code || !(await fb.get(fb.at(`rooms/${code}/state`))).exists()) {
+    for (let i = 0; i < 20; i++) {
+      code = String(1000 + Math.floor(Math.random() * 9000));
+      if (!(await fb.get(fb.at(`rooms/${code}/state`))).exists()) break;
+    }
+    await fb.set(fb.at(`rooms/${code}`), { state: 'lobby', createdAt: fb.serverTimestamp() });
+    store.set('mq-host', code);
+  }
+  net.room = code;
+  const url = location.href.split(/[?#]/)[0] + '?room=' + code;
+  $('#roomCode').textContent = code;
+  $('#joinUrl').textContent = url;
+  const qr = qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  $('#qr').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 0, scalable: true });
+  $('#hostMsg').textContent = '';
+
+  fb.onValue(fb.at(`rooms/${code}/players`), (s) => {
+    const all = byJoin(s.val());
+    const team = (r) => all.filter(([, p]) => (p.role || null) === r).map(([, p]) => chip(p));
+    $('#teamPeng').replaceChildren(...team('penguin'));
+    $('#teamMosq').replaceChildren(...team('mosquito'));
+    $('#teamNone').replaceChildren(...team(null));
+    $('#hostCount').textContent = `모인 친구 ${all.length}명`;
+  });
+  fb.onValue(fb.at(`rooms/${code}/state`), (s) => {
+    net.state = s.val();
+    $('#startBtn').textContent = net.state === 'play' ? '대기실로 돌아가기' : '게임 시작';
+    $('#hostMsg').textContent = net.state === 'play' ? '게임 중이에요.' : '';
+  });
+  $('#startBtn').onclick = () => fb.update(fb.at(`rooms/${code}`), { state: net.state === 'play' ? 'lobby' : 'play' });
+}
+$('#hostBtn').addEventListener('click', () => { location.href = location.href.split(/[?#]/)[0] + '?host'; });
+
 /* ---------- 실행 ---------- */
 let t = 0;
 const params = new URLSearchParams(location.search);
+if (params.has('host')) hostRoom();
+else if (/^\d{4}$/.test(params.get('room') || '')) joinRoom(params.get('room'));
 if (params.get('as')) startAs(params.get('as'));          // 확인용: ?as=mosquito
 if (params.get('move')) {                                  // 확인용: ?move=x,y,run
   const [x, y, r] = params.get('move').split(',').map(Number);
