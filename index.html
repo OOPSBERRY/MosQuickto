@@ -163,6 +163,21 @@
   .teamName { font-size: 18px; font-weight: 600; line-height: 1.4; }
   .team .chip { font-size: 16px; padding: 6px 14px; }
   #startBtn { min-width: 200px; }
+  .hostScore { display: none; margin-top: 8px; font-size: 18px; font-weight: 600; }
+  #host.playing { align-items: flex-start; justify-content: flex-start; padding: 16px; }
+  #host.playing .hostCard { grid-template-columns: 1fr; width: auto; padding: 20px 24px; gap: 0; }
+  #host.playing .hostLeft, #host.playing .team { display: none; }
+  #host.playing .hostRight h2 { font-size: 24px; letter-spacing: -0.3px; }
+  #host.playing .hostScore { display: block; }
+  #host.playing .actions { margin-top: 12px; }
+  #nametags { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+  .nametag {
+    position: absolute; left: 0; top: 0; white-space: nowrap;
+    font-size: 13px; font-weight: 600; line-height: 1.4; border-radius: 9999px; padding: 2px 10px;
+    background: var(--surface-card); color: var(--ink);
+  }
+  .nametag.penguin { background: var(--brand-teal); color: var(--on-primary); }
+  .nametag.mosquito { background: var(--brand-pink); color: var(--on-primary); }
   #joinBtn { width: 100%; }
 
   @media (max-width: 1024px) {
@@ -241,11 +256,14 @@
       <div class="team"><div class="teamName">펭귄 팀</div><div class="chips" id="teamPeng"></div></div>
       <div class="team"><div class="teamName">모기 팀</div><div class="chips" id="teamMosq"></div></div>
       <div class="team"><div class="teamName">고르는 중</div><div class="chips" id="teamNone"></div></div>
+      <p class="hostScore" id="hostScore"></p>
       <p class="msg" id="hostMsg"></p>
       <div class="actions"><button id="startBtn" class="btn-primary">게임 시작</button></div>
     </div>
   </div>
 </section>
+
+<div id="nametags"></div>
 
 <section id="hud" class="hidden">
   <button id="back" class="btn-secondary">처음으로</button>
@@ -269,6 +287,7 @@
 import * as THREE from 'three';
 import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /* ---------- 기본 장면 ---------- */
 const stage = document.getElementById('stage');
@@ -374,6 +393,31 @@ function hairs(parent, count, center, radii, accept, mat) {
     h.quaternion.setFromUnitVectors(UP, d);
     parent.add(h);
     n++;
+  }
+}
+
+// 그룹 안의 메시들을 재질별로 한 덩어리씩 합침 (그리는 횟수를 크게 줄임)
+function compact(root, keep = []) {
+  root.updateMatrixWorld(true);
+  const inv = root.matrixWorld.clone().invert();
+  const byMat = new Map();
+  const m = new THREE.Matrix4();
+  for (const child of [...root.children]) {
+    if (keep.includes(child)) continue;
+    child.traverse((o) => {
+      if (!o.isMesh) return;
+      const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+      g.applyMatrix4(m.multiplyMatrices(inv, o.matrixWorld));
+      if (!byMat.has(o.material)) byMat.set(o.material, []);
+      byMat.get(o.material).push(g);
+    });
+    root.remove(child);
+  }
+  for (const [mat, geos] of byMat) {
+    const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
+    mesh.castShadow = !mat.isShaderMaterial;
+    root.add(mesh);
   }
 }
 
@@ -502,7 +546,6 @@ function buildMosquito() {
   }
 
   // 가느다란 다리 6개
-  const legs = [];
   const xs = [0.44, 0.6, 0.76], dx = [-0.55, -0.05, 0.5];
   for (const s of [-1, 1]) {
     for (let i = 0; i < 3; i++) {
@@ -513,10 +556,12 @@ function buildMosquito() {
         v3(x + d * 0.85, -0.7, s * 0.55),
         v3(x + d * 1.1, -1.25, s * 0.6),
       ], false, 'centripetal');
-      const leg = add(body, new THREE.TubeGeometry(curve, 40, 0.017, 8), dark, { outline: 0.006 });
-      legs.push({ leg, phase: i * 1.3 + (s > 0 ? 0.6 : 0) });
+      add(body, new THREE.TubeGeometry(curve, 40, 0.017, 8), dark, { outline: 0.006 });
     }
   }
+
+  // 움직이지 않는 작은 조각(털, 마디, 다리 등)을 색깔별로 합쳐서 가볍게 만듦
+  compact(body, wings.map((w) => w.pivot));
 
   root.userData.update = (t) => {
     body.position.y = Math.sin(t * 2.2) * 0.09;
@@ -524,7 +569,6 @@ function buildMosquito() {
     body.rotation.x = Math.sin(t * 1.3) * 0.03;
     const flap = Math.sin(t * 32);
     for (const w of wings) w.pivot.rotation.x = w.s * (0.75 + flap * 0.55);
-    for (const l of legs) l.leg.rotation.x = Math.sin(t * 2 + l.phase) * 0.03;
   };
   return root;
 }
@@ -673,9 +717,9 @@ vec3 bendN(vec3 p, vec3 n) {
   return vec3(c * n.x - s * n.y, s * n.x + c * n.y, n.z);
 }
 `;
-function withBend(mat) {
+function withBend(mat, w = wave) {
   mat.onBeforeCompile = (sh) => {
-    sh.uniforms.uWave = wave;
+    sh.uniforms.uWave = w;
     sh.vertexShader = BEND + sh.vertexShader
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = bendN(position, normal);')
       .replace('#include <begin_vertex>', 'vec3 transformed = bendP(position);');
@@ -683,9 +727,9 @@ function withBend(mat) {
   mat.customProgramCacheKey = () => 'bend';
   return mat;
 }
-function bentOutline(t) {
+function bentOutline(t, w = wave) {
   return new THREE.ShaderMaterial({
-    uniforms: { t: { value: t }, uWave: wave },
+    uniforms: { t: { value: t }, uWave: w },
     vertexShader: BEND + `uniform float t;
       void main() {
         vec4 mv = modelViewMatrix * vec4(bendP(position), 1.0);
@@ -787,6 +831,7 @@ function drawFace(closed) {
   return tex;
 }
 
+let PENGUIN_CACHE = null;
 function buildPenguin() {
   const root = new THREE.Group();
   const body = new THREE.Group();
@@ -851,24 +896,28 @@ function buildPenguin() {
   const rFlip = (x, y, z) => smin(rA(x, y, z), rB(x, y, z), 0.1);
 
   // --- 메시 ---
+  // 모양 계산은 처음 한 번만 하고, 두 번째 펭귄부터는 그대로 재사용
   const H = 0.014;
-  const bodyGeo = polygonize(torso, [-1.32, -0.08, -0.75], [0.9, 2.4, 0.8], H);
-  const hoodGeo = polygonize(hood, [-1.38, -0.1, -0.82], [0.92, 2.42, 0.9], H);
-  const rGeo = polygonize(rFlip, [0.25, 0.45, 0.0], [1.0, 1.45, 0.7], H * 0.8);
+  const C = PENGUIN_CACHE || (PENGUIN_CACHE = {
+    bodyGeo: polygonize(torso, [-1.32, -0.08, -0.75], [0.9, 2.4, 0.8], H),
+    hoodGeo: polygonize(hood, [-1.38, -0.1, -0.82], [0.92, 2.42, 0.9], H),
+    rGeo: polygonize(rFlip, [0.25, 0.45, 0.0], [1.0, 1.45, 0.7], H * 0.8),
+    ramp2: stepRamp(0.26),
+  });
+  const { bodyGeo, hoodGeo, rGeo, ramp2 } = C;
+  const wave = { value: 0 };                       // 펭귄마다 따로 흔드는 날개
+  const depth = () => withBend(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }), wave);
 
-  const ramp2 = stepRamp(0.26);
-  const depth = () => withBend(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
-
-  const white = new THREE.Mesh(bodyGeo, withBend(toon(0xffffff, { gradientMap: ramp2 })));
+  const white = new THREE.Mesh(bodyGeo, withBend(toon(0xffffff, { gradientMap: ramp2 }), wave));
   white.castShadow = white.receiveShadow = true;
   white.customDepthMaterial = depth();
-  white.add(new THREE.Mesh(bodyGeo, bentOutline(0.01)));
+  white.add(new THREE.Mesh(bodyGeo, bentOutline(0.01, wave)));
   body.add(white);
 
-  const black = new THREE.Mesh(hoodGeo, withBend(toon(0x262626, { gradientMap: ramp2 })));
+  const black = new THREE.Mesh(hoodGeo, withBend(toon(0x262626, { gradientMap: ramp2 }), wave));
   black.castShadow = black.receiveShadow = true;
   black.customDepthMaterial = depth();
-  black.add(new THREE.Mesh(hoodGeo, bentOutline(0.009)));
+  black.add(new THREE.Mesh(hoodGeo, bentOutline(0.009, wave)));
   body.add(black);
 
   const n = FR.N;
@@ -888,9 +937,12 @@ function buildPenguin() {
   body.add(rPivot);
 
   // 얼굴 그림을 곡면에 그대로 투영
-  const faceOpen = drawFace(false), faceShut = drawFace(true);
-  // 정면 카메라에서 눈이 동그랗게 보이도록 살짝 비스듬히 투영
-  const faceGeo = new DecalGeometry(white, v3(Math.sin(0.15) * 0.6 - 0.06, FACE.cy, Math.cos(0.15) * 0.6), new THREE.Euler(0, 0.15, 0), v3(FACE.span, FACE.span, 1));
+  if (!C.faceGeo) {
+    C.faceOpen = drawFace(false); C.faceShut = drawFace(true);
+    // 정면 카메라에서 눈이 동그랗게 보이도록 살짝 비스듬히 투영
+    C.faceGeo = new DecalGeometry(white, v3(Math.sin(0.15) * 0.6 - 0.06, FACE.cy, Math.cos(0.15) * 0.6), new THREE.Euler(0, 0.15, 0), v3(FACE.span, FACE.span, 1));
+  }
+  const { faceOpen, faceShut, faceGeo } = C;
   const faceMat = toon(0xffffff, {
     gradientMap: ramp2, map: faceOpen, transparent: true, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -4,
@@ -1452,7 +1504,7 @@ const RULE = {
 const $ = (s) => document.querySelector(s);
 let mode = 'title';            // title | play
 let role = 'penguin';          // 내가 조종하는 캐릭터
-const net = { room: null, isHost: false, me: null, name: '', role: null, state: null };
+const net = { room: null, isHost: false, me: null, name: '', role: null, state: null, players: {}, score: null };
 let hintTimer = 0;
 const HINTS = {
   penguin: '왼쪽 동그라미로 걸어요 · 달리기를 누르고 있으면 뛰어요 · 모기가 앞에 오면 손뼉!<br>빈 화면을 밀면 둘러볼 수 있어요 (키보드: 방향키, Shift 달리기, 스페이스 손뼉)',
@@ -1480,6 +1532,14 @@ $('#back').addEventListener('click', () => setMode('title'));
 function startAs(r) {
   role = r;
   resetRound();
+  if (net.room) {                                   // 온라인: 방 안 아무 빈자리에서 시작
+    eventsFrom = serverNow() - 500;
+    const s = openSpot(2, 1.2);
+    if (r === 'penguin') { P.x = s.x; P.z = s.z; P.speed = 0; }
+    else { M.pos.set(s.x, 2.6 + Math.random(), s.z); M.vel.set(0, 0, 0); M.alive = true; }
+    penguin.userData.marks?.forEach((m) => m.removeFromParent());
+    for (const q of remotes.values()) q.obj.userData.marks?.forEach((m) => m.removeFromParent());
+  }
   const me = r === 'penguin' ? { x: P.x, z: P.z } : { x: M.pos.x, z: M.pos.z };
   view.yaw = Math.atan2(camera.position.x - me.x, camera.position.z - me.z);
   if (r === 'penguin') P.heading = view.yaw + Math.PI;
@@ -1660,13 +1720,18 @@ function openSpot(margin = 2, gap = 1.2) {
 function clap() {
   if (t < P.clapAt + RULE.clapWait) return;
   P.clapAt = t;
+  P.claps = (P.claps || 0) + 1;
   const cp = clapPoint();
   say('짝!', 'pop', cp, 0.7);
+  if (online()) {
+    for (const r of remotes.values()) if (r.role === 'mosquito' && r.alive && inClapZone(r.disp)) netCatch(r, cp);
+    return;
+  }
   if (!M.alive) return;
   if (inClapZone()) catchMosquito(cp);
 }
-function inClapZone() {
-  const d = M.pos.clone().sub(clapPoint());
+function inClapZone(pos = M.pos) {
+  const d = pos.clone().sub(clapPoint());
   d.y /= 1.15;
   return d.length() < 0.9;
 }
@@ -1697,7 +1762,7 @@ function penguinBrain(dt) {
 }
 
 function updatePenguin(dt) {
-  const inp = mode !== 'play' ? NO_INPUT : role === 'penguin' ? readInput() : penguinBrain(dt);
+  const inp = mode !== 'play' ? NO_INPUT : role === 'penguin' ? readInput() : online() ? NO_INPUT : penguinBrain(dt);
   const ml = Math.hypot(inp.x, inp.z);
   const slow = t < P.slowUntil ? RULE.slowK : 1;
   const target = ml > 0.05 ? inp.amount * (inp.run ? RUN : WALK) * slow : 0;
@@ -1717,17 +1782,16 @@ function updatePenguin(dt) {
 }
 
 /* ---------- 물린 자국 ---------- */
-const marks = [];
 const markGeo = new THREE.SphereGeometry(1, 20, 12);
 const markOuter = toon(0xf2a9b8);
 const ray = new THREE.Raycaster();
-function addBiteMark() {
-  penguin.updateMatrixWorld(true);
-  const aim = v3(P.x, clamp(M.pos.y, 0.5, 3.0), P.z);
-  ray.set(M.pos, aim.sub(M.pos).normalize());
-  const hit = ray.intersectObjects(penguin.userData.hitMeshes, false)[0];
+function addBiteMark(obj = penguin, from = M.pos, c = P) {
+  obj.updateMatrixWorld(true);
+  const aim = v3(c.x, clamp(from.y, 0.5, 3.0), c.z);
+  ray.set(from, aim.sub(from).normalize());
+  const hit = ray.intersectObjects(obj.userData.hitMeshes, false)[0];
   if (!hit) return;
-  const body = penguin.userData.body;
+  const body = obj.userData.body;
   const mark = new THREE.Group();
   const n = hit.face.normal.clone().normalize();
   mark.position.copy(body.worldToLocal(hit.point.clone())).addScaledVector(n, 0.004);
@@ -1735,8 +1799,9 @@ function addBiteMark() {
   const bump = new THREE.Mesh(markGeo, markOuter); bump.scale.set(0.1, 0.1, 0.045);   // 동그란 분홍 자국 하나
   mark.add(bump);
   body.add(mark);
-  marks.push(mark);
-  if (marks.length > 15) marks.shift().removeFromParent();
+  const list = obj.userData.marks || (obj.userData.marks = []);
+  list.push(mark);
+  if (list.length > 15) list.shift().removeFromParent();
 }
 
 /* ---------- 모기 ---------- */
@@ -1765,29 +1830,54 @@ function collideMosquito() {
       p.y = b.max.y + r;
     }
   }
-  const px = p.x - P.x, pz = p.z - P.z, pd = Math.hypot(px, pz), pr = P.r + r;
-  if (p.y < 2.9 && pd < pr && pd > 1e-6) { p.x = P.x + (px / pd) * pr; p.z = P.z + (pz / pd) * pr; }
+  for (const q of biteTargets()) {                     // 펭귄 몸은 통과 못 함 (원기둥)
+    const px = p.x - q.x, pz = p.z - q.z, pd = Math.hypot(px, pz), pr = P.r + r;
+    if (p.y < 2.9 && pd < pr && pd > 1e-6) { p.x = q.x + (px / pd) * pr; p.z = q.z + (pz / pd) * pr; }
+  }
 }
 
-const nearPenguin = () => {
-  const d = Math.hypot(M.pos.x - P.x, M.pos.z - P.z);
-  return d < P.r + 0.6 && M.pos.y > 0.3 && M.pos.y < 3.0;
-};
-const inSmoke = () => t < P.smokeUntil && M.pos.distanceTo(v3(P.x, 1.5, P.z)) < RULE.smokeRange;
+// 물 수 있는 펭귄들: 혼자 연습이면 컴퓨터 펭귄, 온라인이면 친구 펭귄들
+function biteTargets() {
+  if (online()) {
+    const list = [];
+    for (const r of remotes.values()) if (r.role === 'penguin') list.push({ x: r.disp.x, z: r.disp.z, obj: r.obj, id: r.id, smoke: r.smoke });
+    return list;
+  }
+  return [{ x: P.x, z: P.z, obj: penguin, id: null, smoke: t < P.smokeUntil }];
+}
+function nearestTarget() {
+  if (M.pos.y <= 0.3 || M.pos.y >= 3.0) return null;
+  let best = null, bd = P.r + 0.6;
+  for (const q of biteTargets()) {
+    const d = Math.hypot(M.pos.x - q.x, M.pos.z - q.z);
+    if (d < bd) { best = q; bd = d; }
+  }
+  return best;
+}
+const nearPenguin = () => !!nearestTarget();
+const inSmoke = () => biteTargets().some((q) => q.smoke && M.pos.distanceTo(v3(q.x, 1.5, q.z)) < RULE.smokeRange);
 
 function tryBite() {
   if (!M.alive || t < M.biteReadyAt) return false;
-  if (!nearPenguin()) {
+  const tg = nearestTarget();
+  if (!tg) {
     if (role === 'mosquito') say('펭귄에게 더 가까이!', 'tag', M.pos.clone().add(v3(0, 0.35, 0)), 1);
     return false;
   }
   M.biteReadyAt = t + RULE.biteWait;
   G.bites++;
-  addBiteMark();
-  P.slowUntil = t + RULE.slowTime;
-  P.itchUntil = t + 1.3;
-  P.alertUntil = t + 2.5;
-  say('아야! 간지러워!', 'bubble', () => v3(P.x, 3.55, P.z), 1.8);
+  addBiteMark(tg.obj, M.pos, tg);
+  if (tg.id) {
+    netBite(tg);
+    const r = remotes.get(tg.id);
+    if (r) r.itchUntil = t + 1.3;
+    say('아야! 간지러워!', 'bubble', () => { const q = remotes.get(tg.id); return v3(q ? q.disp.x : tg.x, 3.55, q ? q.disp.z : tg.z); }, 1.8);
+  } else {
+    P.slowUntil = t + RULE.slowTime;
+    P.itchUntil = t + 1.3;
+    P.alertUntil = t + 2.5;
+    say('아야! 간지러워!', 'bubble', () => v3(P.x, 3.55, P.z), 1.8);
+  }
   say('+1', 'plus', M.pos.clone().add(v3(0, 0.3, 0)), 1);
   return true;
 }
@@ -1857,7 +1947,7 @@ function updateMosquito(dt) {
       const thrust = inp.y >= 0 ? inp.y : inp.y * 0.5;
       want = v3(Math.sin(M.heading) * thrust * FLY, ((inp.up ? 1 : 0) - (inp.down ? 1 : 0)) * CLIMB, Math.cos(M.heading) * thrust * FLY);
     } else {
-      const speed = mode === 'play' ? mosquitoBrain() : 2.4;
+      const speed = online() ? 0 : mode === 'play' ? mosquitoBrain() : 2.4;
       if (mode !== 'play' && M.pos.distanceTo(M.ai.target) < 0.6) { const s = openSpot(1.5, 0.3); M.ai.target.set(s.x, 1.5 + Math.random() * 2.5, s.z); }
       want = M.ai.target.clone().sub(M.pos);
       const l = want.length();
@@ -1910,7 +2000,7 @@ function makeCoil() {
   return g;
 }
 function updateCoils(dt) {
-  if (mode === 'play' && t > nextCoilAt && coils.length < 2) {
+  if (mode === 'play' && !net.room && t > nextCoilAt && coils.length < 2) {
     const s = openSpot(2.5, 1.4);
     const c = makeCoil();
     c.position.set(s.x, 0, s.z);
@@ -1927,7 +2017,9 @@ function updateCoils(dt) {
       p.position.set(Math.sin(f * 6 + k) * 0.08, 0.2 + f * 1.2, 0);
       p.scale.setScalar(0.07 + f * 0.12);
     });
-    if (Math.hypot(c.obj.position.x - P.x, c.obj.position.z - P.z) < 1.4 && t - c.born > 0.5) {
+    const mine = !net.isHost && mode === 'play' && role === 'penguin';
+    if (mine && Math.hypot(c.obj.position.x - P.x, c.obj.position.z - P.z) < 1.4 && t - c.born > 0.5) {
+      if (c.id) { if (!c.pending) netPickCoil(c); continue; }
       c.obj.removeFromParent();
       coils.splice(i, 1);
       P.smokeUntil = t + RULE.smokeTime;
@@ -1939,24 +2031,26 @@ function updateCoils(dt) {
 const smoke = new THREE.Group();
 scene.add(smoke);
 const smokePuffs = Array.from({ length: 12 }, () => { const m = new THREE.Mesh(puffGeo, puffMat); smoke.add(m); return m; });
-function updateSmoke() {
-  const on = t < P.smokeUntil;
-  smoke.visible = on;
-  if (!on) return;
-  const fade = Math.min(1, (P.smokeUntil - t) / 1.5);
-  smokePuffs.forEach((m, i) => {
-    const f = (t * 0.35 + i / smokePuffs.length) % 1;
+function drawSmoke(puffs, x, z, fade) {
+  puffs.forEach((m, i) => {
+    const f = (t * 0.35 + i / puffs.length) % 1;
     const a = i * 2.4 + t * 0.7;
     const r = 1.6 + Math.sin(i * 1.7 + t) * 0.4 + f * 0.6;
-    m.position.set(P.x + Math.cos(a) * r, 0.3 + f * 2.8, P.z + Math.sin(a) * r);
+    m.position.set(x + Math.cos(a) * r, 0.3 + f * 2.8, z + Math.sin(a) * r);
     m.scale.setScalar((0.18 + f * 0.3) * fade * (1 - f * 0.5));
   });
+}
+function updateSmoke() {
+  const on = t < P.smokeUntil && penguin.visible;
+  smoke.visible = on;
+  if (on) drawSmoke(smokePuffs, P.x, P.z, Math.min(1, (P.smokeUntil - t) / 1.5));
 }
 
 /* ---------- 판 시작 ---------- */
 function resetRound() {
   G.bites = 0; G.catches = 0;
-  marks.forEach((m) => m.removeFromParent()); marks.length = 0;
+  (penguin.userData.marks || []).forEach((m) => m.removeFromParent());
+  penguin.userData.marks = [];
   coils.forEach((c) => c.obj.removeFromParent()); coils.length = 0;
   nextCoilAt = t + 6;
   Object.assign(P, { clapAt: -9, slowUntil: 0, itchUntil: 0, smokeUntil: 0, aiClapAt: 0, alertUntil: 0 });
@@ -1969,7 +2063,9 @@ function resetRound() {
 let lastStatus = '', lastScore = '', lastBite = '';
 function updateHud() {
   if (mode !== 'play') return;
-  const score = `물기 <b>${G.bites}</b> · 잡기 <b>${G.catches}</b>`;
+  const score = net.room
+    ? `모기 팀 물기 <b>${teamScore.mosquito}</b> · 펭귄 팀 잡기 <b>${teamScore.penguin}</b>`
+    : `물기 <b>${G.bites}</b> · 잡기 <b>${G.catches}</b>`;
   if (score !== lastScore) { $('#score').innerHTML = score; lastScore = score; }
   let st = '';
   if (role === 'mosquito') {
@@ -2036,6 +2132,196 @@ function updateCamera(dt) {
   camera.lookAt(lookNow);
 }
 
+/* ---------- 멀티플레이: 같은 방에서 함께 움직이기 ---------- */
+const remotes = new Map();                          // 친구 캐릭터들 (id → 정보)
+const online = () => !!net.room && !net.isHost && mode === 'play';
+let serverOffset = 0;
+const serverNow = () => Date.now() + serverOffset;
+let eventsFrom = 0, sendTimer = 0;
+const teamScore = { mosquito: 0, penguin: 0 };
+const r2 = (v) => Math.round(v * 100) / 100;
+
+function makeAvatar(id, d) {
+  let obj;
+  if (d.r === 'penguin') {
+    obj = buildPenguin();
+    obj.scale.setScalar(1.2);
+  } else {
+    outlineScale = MOSQUITO_SCALE;
+    obj = buildMosquito();
+    outlineScale = 1;
+    obj.scale.setScalar(MOSQUITO_SCALE);
+    obj.rotation.order = 'YXZ';
+  }
+  scene.add(obj);
+  const tag = document.createElement('div');
+  tag.className = 'nametag ' + d.r;
+  $('#nametags').appendChild(tag);
+  const r = {
+    id, role: d.r, obj, tag, disp: v3(d.x, d.y, d.z), target: v3(d.x, d.y, d.z),
+    h: d.h || 0, th: d.h || 0, s: 0, alive: d.a !== 0, smoke: false, c: d.c || 0,
+    clapAt: -9, itchUntil: 0, phase: 0, puffs: null,
+  };
+  remotes.set(id, r);
+  return r;
+}
+function dropAvatar(id) {
+  const r = remotes.get(id);
+  if (!r) return;
+  r.obj.removeFromParent();
+  r.tag.remove();
+  r.puffs?.forEach((m) => m.removeFromParent());
+  remotes.delete(id);
+}
+function applyState(id, d) {
+  if (id === net.me || !d || !d.r) return;
+  let r = remotes.get(id);
+  if (r && r.role !== d.r) { dropAvatar(id); r = null; }
+  if (!r) r = makeAvatar(id, d);
+  r.target.set(d.x, d.y, d.z);
+  r.th = d.h || 0; r.s = d.s || 0; r.alive = d.a !== 0; r.smoke = d.k === 1;
+  if ((d.c || 0) > r.c) {                           // 친구 펭귄이 손뼉을 침
+    r.c = d.c; r.clapAt = t;
+    say('짝!', 'pop', v3(r.disp.x, 1.95, r.disp.z).addScaledVector(v3(Math.sin(r.h), 0, Math.cos(r.h)), 1.25), 0.7);
+  }
+}
+
+// 내 위치를 1초에 10번 보냄
+function sendState(dt) {
+  if (!online() || !fb || !net.me) return;
+  sendTimer -= dt;
+  if (sendTimer > 0) return;
+  sendTimer = 0.1;
+  const d = role === 'penguin'
+    ? { r: 'penguin', x: r2(P.x), y: 0, z: r2(P.z), h: r2(P.heading), s: r2(P.speed), a: 1, k: t < P.smokeUntil ? 1 : 0, c: P.claps || 0 }
+    : { r: 'mosquito', x: r2(M.pos.x), y: r2(M.pos.y), z: r2(M.pos.z), h: r2(M.heading), s: 0, a: M.alive ? 1 : 0, k: 0, c: 0 };
+  fb.set(fb.at(`rooms/${net.room}/pos/${net.me}`), d);
+}
+
+// 친구 캐릭터를 부드럽게 따라 움직이고, 이름표를 머리 위에 붙임
+function updateRemotes(dt) {
+  const show = (online() || net.isHost) && net.state === 'play';
+  const k = 1 - Math.exp(-dt * 10);
+  for (const r of remotes.values()) {
+    r.obj.visible = show;
+    r.tag.style.display = show ? '' : 'none';
+    if (!show) continue;
+    r.disp.lerp(r.target, k);
+    r.h += Math.atan2(Math.sin(r.th - r.h), Math.cos(r.th - r.h)) * k;
+    if (r.role === 'penguin') {
+      r.phase += dt * r.s * 2.4;
+      r.obj.position.set(r.disp.x, 0.02, r.disp.z);
+      r.obj.rotation.y = r.h;
+      const clapK = t - r.clapAt < 0.35 ? (t - r.clapAt) / 0.35 : 0;
+      r.obj.userData.update(t, clamp(r.s / WALK, 0, 1.4), r.phase, { clap: clapK, itch: t < r.itchUntil ? 1 : 0 });
+      if (r.smoke && !r.puffs) r.puffs = Array.from({ length: 10 }, () => { const m = new THREE.Mesh(puffGeo, puffMat); scene.add(m); return m; });
+      if (r.puffs) { r.puffs.forEach((m) => { m.visible = r.smoke; }); if (r.smoke) drawSmoke(r.puffs, r.disp.x, r.disp.z, 1); }
+    } else {
+      r.obj.position.copy(r.disp);
+      r.obj.rotation.y = Math.atan2(Math.cos(r.h), -Math.sin(r.h));
+      r.obj.rotation.z = r.alive ? 0 : Math.PI / 2;
+      r.obj.userData.update(t);
+    }
+    const name = net.players?.[r.id]?.name || '';
+    if (r.tag.textContent !== name) r.tag.textContent = name;
+    tmpV.set(r.disp.x, r.role === 'penguin' ? 3.75 : r.disp.y + 0.45, r.disp.z).project(camera);
+    if (tmpV.z > 1) { r.tag.style.display = 'none'; continue; }
+    r.tag.style.transform = `translate(${(tmpV.x + 1) / 2 * innerWidth}px, ${(1 - tmpV.y) / 2 * innerHeight}px) translate(-50%, -100%)`;
+  }
+}
+
+// 물기 / 잡기 / 모기향 소식을 모두에게 알림
+function addScore(k) { fb.update(fb.at(`rooms/${net.room}/score/${net.me}`), { [k]: fb.increment(1) }); }
+function netBite(tg) {
+  fb.push(fb.at(`rooms/${net.room}/events`), { t: 'bite', by: net.me, to: tg.id, x: r2(M.pos.x), y: r2(M.pos.y), z: r2(M.pos.z), at: fb.serverTimestamp() });
+  addScore('b');
+}
+function netCatch(r, cp) {
+  r.alive = false;
+  G.catches++;
+  fb.push(fb.at(`rooms/${net.room}/events`), { t: 'catch', by: net.me, to: r.id, at: fb.serverTimestamp() });
+  addScore('c');
+  say('잡았다!', 'pop', cp.clone().add(v3(0, 0.5, 0)), 1.2);
+}
+function netPickCoil(c) {
+  c.pending = true;
+  fb.runTransaction(fb.at(`rooms/${net.room}/coils/${c.id}`), (cur) => (cur ? null : undefined))
+    .then((res) => {
+      if (!res.committed) { c.pending = false; return; }
+      P.smokeUntil = t + RULE.smokeTime;
+      say('모기향!', 'tag', () => v3(P.x, 3.5, P.z), 1.5);
+    })
+    .catch(() => { c.pending = false; });
+}
+function onEvent(e) {
+  if (!e || (e.at && e.at < eventsFrom) || e.by === net.me) return;
+  if (e.t === 'bite') {
+    const from = v3(e.x, e.y, e.z);
+    if (e.to === net.me && role === 'penguin' && online()) {
+      addBiteMark(penguin, from, P);
+      P.slowUntil = t + RULE.slowTime;
+      P.itchUntil = t + 1.3;
+      say('아야! 간지러워!', 'bubble', () => v3(P.x, 3.55, P.z), 1.8);
+    } else {
+      const r = remotes.get(e.to);
+      if (!r) return;
+      addBiteMark(r.obj, from, r.disp);
+      r.itchUntil = t + 1.3;
+      say('아야! 간지러워!', 'bubble', () => v3(r.disp.x, 3.55, r.disp.z), 1.8);
+    }
+  }
+  if (e.t === 'catch') {
+    if (e.to === net.me && role === 'mosquito' && online()) {
+      if (M.alive) catchMosquito(M.pos.clone());
+    } else {
+      const r = remotes.get(e.to);
+      if (r) { r.alive = false; say('잡았다!', 'pop', r.disp.clone().add(v3(0, 0.5, 0)), 1.2); }
+    }
+  }
+}
+function updateTeamScore(score) {
+  teamScore.mosquito = 0; teamScore.penguin = 0;
+  for (const [id, sc] of Object.entries(score || {})) {
+    const r = net.players?.[id]?.role;
+    if (r === 'mosquito') teamScore.mosquito += sc.b || 0;
+    if (r === 'penguin') teamScore.penguin += sc.c || 0;
+  }
+  $('#hostScore').textContent = `모기 팀 물기 ${teamScore.mosquito} · 펭귄 팀 잡기 ${teamScore.penguin}`;
+}
+
+// 방의 게임 정보를 듣기 시작 (학생, 선생님 모두)
+function listenGame(code) {
+  const base = `rooms/${code}`;
+  fb.onValue(fb.at('.info/serverTimeOffset'), (s) => { serverOffset = s.val() || 0; });
+  fb.onChildAdded(fb.at(`${base}/pos`), (s) => applyState(s.key, s.val()));
+  fb.onChildChanged(fb.at(`${base}/pos`), (s) => applyState(s.key, s.val()));
+  fb.onChildRemoved(fb.at(`${base}/pos`), (s) => dropAvatar(s.key));
+  fb.onChildAdded(fb.at(`${base}/events`), (s) => onEvent(s.val()));
+  fb.onChildAdded(fb.at(`${base}/coils`), (s) => {
+    const v = s.val();
+    const c = makeCoil();
+    c.position.set(v.x, 0, v.z);
+    scene.add(c);
+    coils.push({ obj: c, born: t, id: s.key });
+  });
+  fb.onChildRemoved(fb.at(`${base}/coils`), (s) => {
+    const i = coils.findIndex((c) => c.id === s.key);
+    if (i >= 0) { coils[i].obj.removeFromParent(); coils.splice(i, 1); }
+  });
+  fb.onValue(fb.at(`${base}/score`), (s) => { net.score = s.val(); updateTeamScore(net.score); });
+}
+
+// 선생님 화면이 모기향을 놓음
+let hostCoilAt = 0;
+function hostTick() {
+  if (!net.isHost || !fb || net.state !== 'play') return;
+  if (t > hostCoilAt && coils.length < 2) {
+    const s = openSpot(2.5, 1.4);
+    fb.push(fb.at(`rooms/${net.room}/coils`), { x: r2(s.x), z: r2(s.z) });
+    hostCoilAt = t + RULE.coilEvery;
+  }
+}
+
 /* ---------- 온라인: 방 만들기, QR 입장, 대기실 (Firebase) ---------- */
 const FIREBASE = {
   apiKey: 'AIzaSyDY82ZTAZydjDWLzHYkI_FmLoxCoGW8LbQ',
@@ -2097,12 +2383,16 @@ async function joinRoom(code) {
     $('#joinMsg').textContent = '인터넷 연결을 확인해 주세요.';
     return;
   }
+  listenGame(code);
   fb.onValue(fb.at(`rooms/${code}/state`), (s) => {
     net.state = s.val();
     if (net.state === 'play' && net.role && mode !== 'play') startAs(net.role);
     if (net.state === 'lobby' && mode === 'play') setMode('title');
+    if (net.state !== 'play' && net.me) fb.remove(fb.at(`rooms/${code}/pos/${net.me}`));
   });
   fb.onValue(fb.at(`rooms/${code}/players`), (s) => {
+    net.players = s.val() || {};
+    updateTeamScore(net.score);
     const list = $('#waitList');
     list.replaceChildren(...byJoin(s.val()).map(([id, p]) => chip(p, id === net.me)));
     // 연결이 잠깐 끊겼다가 돌아오면 내 자리를 다시 만든다
@@ -2113,6 +2403,7 @@ function writeMe() {
   const me = fb.at(`rooms/${net.room}/players/${net.me}`);
   fb.set(me, { name: net.name, role: net.role || null, joinedAt: fb.serverTimestamp() });
   fb.onDisconnect(me).remove();
+  fb.onDisconnect(fb.at(`rooms/${net.room}/pos/${net.me}`)).remove();
 }
 async function submitName() {
   const name = $('#nameInput').value.trim();
@@ -2162,7 +2453,10 @@ async function hostRoom() {
   $('#qr').innerHTML = qr.createSvgTag({ cellSize: 8, margin: 0, scalable: true });
   $('#hostMsg').textContent = '';
 
+  listenGame(code);
   fb.onValue(fb.at(`rooms/${code}/players`), (s) => {
+    net.players = s.val() || {};
+    updateTeamScore(net.score);
     const all = byJoin(s.val());
     const team = (r) => all.filter(([, p]) => (p.role || null) === r).map(([, p]) => chip(p));
     $('#teamPeng').replaceChildren(...team('penguin'));
@@ -2173,9 +2467,13 @@ async function hostRoom() {
   fb.onValue(fb.at(`rooms/${code}/state`), (s) => {
     net.state = s.val();
     $('#startBtn').textContent = net.state === 'play' ? '대기실로 돌아가기' : '게임 시작';
-    $('#hostMsg').textContent = net.state === 'play' ? '게임 중이에요.' : '';
+    $('#hostMsg').textContent = '';
+    $('#host').classList.toggle('playing', net.state === 'play');
+    if (net.state === 'play') hostCoilAt = t + 6;
   });
-  $('#startBtn').onclick = () => fb.update(fb.at(`rooms/${code}`), { state: net.state === 'play' ? 'lobby' : 'play' });
+  $('#startBtn').onclick = () => fb.update(fb.at(`rooms/${code}`), net.state === 'play'
+    ? { state: 'lobby', pos: null, coils: null }
+    : { state: 'play', pos: null, coils: null, events: null, score: null });
 }
 $('#hostBtn').addEventListener('click', () => { location.href = location.href.split(/[?#]/)[0] + '?host'; });
 
@@ -2183,7 +2481,15 @@ $('#hostBtn').addEventListener('click', () => { location.href = location.href.sp
 let t = 0;
 const params = new URLSearchParams(location.search);
 if (params.has('host')) hostRoom();
-else if (/^\d{4}$/.test(params.get('room') || '')) joinRoom(params.get('room'));
+else if (/^\d{4}$/.test(params.get('room') || '')) {
+  joinRoom(params.get('room')).then(() => {               // 확인용: ?room=1234&name=이름&role=mosquito&pid=아이디
+    if (!params.get('name')) return;
+    if (params.get('pid')) store.set('mq-id', params.get('pid'));
+    $('#nameInput').value = params.get('name');
+    submitName();
+    if (params.get('role')) chooseRole(params.get('role'));
+  });
+}
 if (params.get('as')) startAs(params.get('as'));          // 확인용: ?as=mosquito
 if (params.get('move')) {                                  // 확인용: ?move=x,y,run
   const [x, y, r] = params.get('move').split(',').map(Number);
@@ -2205,7 +2511,7 @@ if (params.has('selftest')) {
   startAs('mosquito');
   P.x = 0; P.z = 0; P.heading = 0;
   M.pos.set(0, 1.6, -1.3);                                   // 펭귄 등 뒤
-  ok('bite', tryBite() && G.bites === 1 && marks.length === 1 && t < P.slowUntil);
+  ok('bite', tryBite() && G.bites === 1 && penguin.userData.marks.length === 1 && t < P.slowUntil);
   ok('bite wait 5s', !tryBite());
   t += 5.1; M.pos.set(0, 1.6, -1.3);
   ok('bite again after 5s', tryBite() && G.bites === 2);
@@ -2252,6 +2558,13 @@ renderer.setAnimationLoop(() => {
   updateMosquito(dt);
   updateCoils(dt);
   updateSmoke();
+  sendState(dt);
+  updateRemotes(dt);
+  hostTick();
+  // 온라인에서는 내 캐릭터만 보이고, 선생님 화면에서는 친구들만 보임
+  const netPlay = net.state === 'play' && (online() || net.isHost);
+  penguin.visible = !netPlay || (!net.isHost && role === 'penguin');
+  mosquito.visible = !netPlay || (!net.isHost && role === 'mosquito');
   mosquito.userData.update(t);
   const clapK = t - P.clapAt < 0.35 ? (t - P.clapAt) / 0.35 : 0;
   const itch = t < P.itchUntil ? 1 : 0;
